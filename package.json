@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:standalone": "node tools/build-standalone.mjs"
   },
   "repository": {
     "type": "git",
