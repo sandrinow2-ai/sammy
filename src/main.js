@@ -337,8 +337,12 @@ class Game {
     setProgress(0.97, 'Aligning avionics…');
     this.applyResolution();
     this.setEffects();
-    this.hud.setupWorld(world, loc);
-    this.hud.setAssist(this.plane.assist);
+    try {
+      this.hud.setupWorld(world, loc);
+      this.hud.setAssist(this.plane.assist);
+    } catch (err) {
+      console.error('HUD setup failed', err);
+    }
     this.respawn();
     this.hud.show(true);
 
