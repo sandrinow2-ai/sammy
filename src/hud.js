@@ -30,6 +30,9 @@ export class HUD {
       warn: document.getElementById('warn'),
       assist: document.getElementById('assistTag'),
       crash: document.getElementById('crashflash'),
+      landHint: document.getElementById('landhint'),
+      gearLamp: document.getElementById('gearLamp'),
+      flapLamp: document.getElementById('flapLamp'),
     };
     this.adi = document.getElementById('adi');
     this.adiCtx = this.adi.getContext('2d');
@@ -194,6 +197,44 @@ export class HUD {
     ctx.restore();
   }
 
+  /** Runway strip + final-approach guide line on the map. */
+  drawAirport(ctx, S) {
+    const ap = this.world && this.world.airport;
+    if (!ap || !ap.info) return;
+    const i = ap.info;
+    const big = S > 400;
+    const toPx = (x, z) => [((x + this.world.R / 2) / this.world.R) * S, ((z + this.world.R / 2) / this.world.R) * S];
+
+    // extended centreline out to 8 km before the threshold
+    const th = ap.thresholdPosition(true);
+    const back = 8000;
+    const [tx, ty] = toPx(th.x, th.z);
+    const [ex, ey] = toPx(th.x - i.fwd.x * back, th.z - i.fwd.z * back);
+    ctx.save();
+    ctx.setLineDash([6, 6]);
+    ctx.strokeStyle = 'rgba(140,255,190,0.55)';
+    ctx.lineWidth = big ? 2 : 1.2;
+    ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(tx, ty); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // runway bar
+    const [ax, ay] = toPx(i.x - i.fwd.x * i.halfLength, i.z - i.fwd.z * i.halfLength);
+    const [bx, by] = toPx(i.x + i.fwd.x * i.halfLength, i.z + i.fwd.z * i.halfLength);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = big ? 5 : 3;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+    ctx.strokeStyle = 'rgba(79,210,255,.85)';
+    ctx.lineWidth = big ? 2 : 1;
+    ctx.strokeRect(tx - 4, ty - 4, 8, 8);
+    if (big) {
+      ctx.fillStyle = '#eaffff';
+      ctx.font = '700 12px Segoe UI, sans-serif';
+      ctx.fillText(`${i.icao} RWY ${String(Math.round(i.hdg / 10) || 36).padStart(2, '0')}`, bx + 10, by + 4);
+      ctx.fillText(`${Math.round(i.length)} m`, ax + 10, ay + 16);
+    }
+    ctx.restore();
+  }
+
   drawPlaneIcon(ctx, S) {
     const { world, plane } = this;
     const px = plane.state.pos.x, pz = plane.state.pos.z;
@@ -259,6 +300,7 @@ export class HUD {
       this.el.spd2.textContent = `${Math.round(st.speed * 1.94384)} kt · M ${(st.speed / 296).toFixed(2)}`;
       this.el.alt.textContent = Math.round(altM).toLocaleString('en-US');
       this.el.alt2.textContent = `${Math.round(altM * 3.28084).toLocaleString('en-US')} ft · AGL ${Math.max(0, Math.round(plane.agl))} m`;
+      this.el.alt2.dataset.base = this.el.alt2.textContent;
       this.el.vs.textContent = `${vs >= 0 ? '+' : ''}${Math.round(vs)} m/s`;
       this.el.vs.className = 'sub ' + (vs >= 1 ? 'up' : vs <= -1 ? 'down' : '');
       this.el.hdgTxt.textContent = `${pad3(hdg)}°`;
@@ -269,6 +311,13 @@ export class HUD {
       this.el.fps.textContent = `${Math.round(this.fpsValue)} fps`;
       this.el.res.textContent = ctx.resLabel;
       this.el.tri.textContent = ctx.triLabel || '';
+      if (this.el.alt2 && world.airport && !plane.onGround) {
+        const ap = world.airport;
+        const c = ap.localCoords(plane.state.pos.x, plane.state.pos.z);
+        const th = -ap.info.halfLength;
+        const dist = Math.hypot(c.along - th, c.across) / 1000;
+        this.el.alt2.textContent = `${Math.round(altM * 3.28084).toLocaleString('en-US')} ft · RWY ${dist.toFixed(1)} km`;
+      }
     }
 
     // clock (real live local time at destination)
@@ -301,6 +350,16 @@ export class HUD {
     if (this.el.warn.textContent !== warn) {
       this.el.warn.textContent = warn;
       this.el.warn.classList.toggle('show', !!warn);
+    }
+
+    // gear / flap annunciators
+    if (this.el.gearLamp) {
+      const down = plane.gear > 0.6;
+      this.el.gearLamp.className = down ? 'on' : '';
+      this.el.gearLamp.textContent = down ? 'GEAR DOWN' : 'GEAR UP';
+      const flapsOn = plane.flaps > 0.35;
+      this.el.flapLamp.className = flapsOn ? 'on' : '';
+      this.el.flapLamp.textContent = flapsOn ? 'FLAPS' : 'FLAPS UP';
     }
 
     this.drawADI(st);
@@ -478,6 +537,7 @@ export class HUD {
     const S = this.map.width;
     ctx.clearRect(0, 0, S, S);
     ctx.drawImage(this.mapBack, 0, 0);
+    this.drawAirport(ctx, S);
     // route marker to nearest landmark
     this.drawMarkers(ctx, S, false);
     this.drawPlaneIcon(ctx, S);

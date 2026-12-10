@@ -106,6 +106,10 @@ export class AudioEngine {
     this.windGain.gain.setTargetAtTime(alive ? Math.min(0.3, spd / 1400) : 0, t, 0.15);
     this.windFilter.frequency.setTargetAtTime(500 + spd * 3.2, t, 0.2);
 
+    // tyres on tarmac
+    const rolling = plane.onGround && plane.state.speed > 2;
+    this.windGain.gain.setTargetAtTime(
+      alive ? (rolling ? Math.min(0.12, plane.state.speed / 900) : Math.min(0.3, spd / 1400)) : 0, t, 0.15);
     this.boostGain.gain.setTargetAtTime(boosting ? 0.16 : 0, t, 0.1);
     this.boostOsc.frequency.setTargetAtTime(boosting ? 240 : 180, t, 0.15);
   }

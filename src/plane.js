@@ -45,6 +45,21 @@ export class Plane {
     };
     this.assist = true;
     this.controls = { pitch: 0, roll: 0, yaw: 0, throttleDelta: 0, boost: false };
+    // ---- ground handling ----
+    this.gearHeight = 3.7;     // origin -> wheel contact patch
+    this.airTime = 0;          // seconds since lift-off
+    this.gear = 1;             // 0 = retracted, 1 = down
+    this.gearTarget = 1;
+    this.onGround = true;
+    this.gearDown = true;
+    this.flaps = 1;            // 0..1, held on approach, retracted in the climb
+    this.brake = false;
+    this.wheelSpin = 0;
+    this.groundPitch = 0;      // slight nose-up stance while rolling
+    this.touchdownVs = 0;
+    this.landingRoll = 0;      // metres rolled since touchdown
+    this.landed = false;
+    this.taxiLight = false;
     this.prevPos = this.state.pos.clone();
     this.velocity = new THREE.Vector3();
     this.altitude = 0;
@@ -106,6 +121,12 @@ export class Plane {
       const tip = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.7, 2.4), accentMat);
       tip.position.set(sx * 9.9, 0.05, -5.7);
       this.model.add(tip);
+      // trailing-edge flap panel (animated later)
+      const flap = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.18, 1.5), accentMat);
+      flap.geometry.translate(sx > 0 ? -1.7 : 1.7, 0, 0);
+      flap.position.set(sx * (3.2 + 1.7), -0.24, -5.2);
+      this.model.add(flap);
+      if (sx > 0) this.flapR = flap; else this.flapL = flap;
       // wingtip nav light
       const navMat = new THREE.MeshBasicMaterial({ color: sx > 0 ? 0xff3344 : 0x33ff55 });
       const nav = new THREE.Mesh(new THREE.SphereGeometry(0.22, 6, 5), navMat);
@@ -198,6 +219,39 @@ export class Plane {
       this.model.add(tip);
     }
 
+    // ---- landing gear: nose strut + two main legs, retractable ----
+    const gearMat = new THREE.MeshStandardMaterial({ color: 0xb9bec4, roughness: 0.4, metalness: 0.8 });
+    const tyreMat = new THREE.MeshStandardMaterial({ color: 0x15171a, roughness: 0.95 });
+    this.gearParts = [];
+    const addGear = (sx, sz, strutLen, wheelR, nw) => {
+      const leg = new THREE.Group();
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, strutLen, 6), gearMat);
+      strut.position.y = -strutLen / 2;
+      leg.add(strut);
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(wheelR, wheelR, nw, 10), tyreMat);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.y = -strutLen;
+      leg.add(wheel);
+      // hub
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(wheelR * 0.42, wheelR * 0.42, nw + 0.06, 8), gearMat);
+      hub.rotation.z = Math.PI / 2;
+      hub.position.y = -strutLen;
+      leg.add(hub);
+      leg.position.set(sx, -0.85, sz);
+      this.model.add(leg);
+      this.gearParts.push({ leg, wheel, hub, strutLen, baseY: -0.85 });
+      return leg;
+    };
+    addGear(0, 5.6, 2.05, 0.42, 0.3);          // nose
+    addGear(-1.75, -3.0, 2.25, 0.6, 0.42);     // left main
+    addGear(1.75, -3.0, 2.25, 0.6, 0.42);      // right main
+    // gear doors
+    for (const sx of [-1, 1]) {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 1.0), bodyMat);
+      door.position.set(sx * 2.4, -0.75, -3.0);
+      this.model.add(door);
+    }
+
     this.root.traverse((o) => { o.castShadow = false; o.receiveShadow = false; });
   }
 
@@ -209,11 +263,22 @@ export class Plane {
     s.yaw = spawn.hdg * D2R;
     s.pitch = 0;
     s.roll = 0;
-    s.speed = 165;
-    s.throttle = 0.62;
+    s.speed = 0;
+    s.throttle = 0;
     s.boost = 1;
+    this.onGround = true;
+    this.gear = 1;
+    this.gearTarget = 1;
+    this.gearDown = true;
+    this.flaps = 1;
+    this.brake = true;
+    this.touchdownVs = 0;
+    this.landingRoll = 0;
+    this.landed = false;
+    this.wheelSpin = 0;
     this.crashed = false;
     this.flightElev = 0;
+    this.bankTurn = 0;
     this.velocity.set(0, 0, 0);
     this.groundH = 0;
     this.spawn = spawn;
@@ -254,19 +319,151 @@ export class Plane {
     c.pitch = input.pitch;
     c.roll = input.roll;
     c.yaw = input.yaw;
+    this.brake = !!input.brake;
 
     // ---- throttle ----
-    if (input.throttleUp) s.throttle += dt * 0.55;
-    if (input.throttleDown) s.throttle -= dt * 0.75;
+    if (input.throttleUp) s.throttle += dt * 0.45;
+    if (input.throttleDown) s.throttle -= dt * 0.6;
     s.throttle = clamp(s.throttle, THROTTLE_MIN, THROTTLE_MAX);
 
-    const boosting = input.boost && s.boost > 0.02 && s.throttle > 0.55;
+    // ---- gear & flaps (automated, but they animate) ----
+    this.updateConfig(dt, world);
+
+    const boosting = input.boost && s.boost > 0.02 && s.throttle > 0.55 && !this.onGround;
     if (boosting) s.boost = clamp(s.boost - dt * 0.28, 0, 1);
     else s.boost = clamp(s.boost + dt * 0.16, 0, 1);
 
+    // surfaces: paved runway/apron when it exists, otherwise the terrain height
+    const surf = world.airport ? world.airport.surfaceAt(s.pos.x, s.pos.z) : Math.max(world.heightAt(s.pos.x, s.pos.z), 0);
+    const onRunway = world.airport ? world.airport.onRunway(s.pos.x, s.pos.z, 12) : false;
+
+    if (this.onGround) this.groundStep(dt, world, input, surf, onRunway);
+    else this.airStep(dt, world, input, surf, onRunway, boosting);
+
+    // ---- region soft boundary ----
+    const lim = world.R * 0.47;
+    if (Math.abs(s.pos.x) > lim) { s.pos.x = Math.sign(s.pos.x) * lim; }
+    if (Math.abs(s.pos.z) > lim) { s.pos.z = Math.sign(s.pos.z) * lim; }
+
+    // ---- g-force for HUD/vfx ----
+    const speedNow = Math.max(this.velocity.length(), s.speed);
+    const turnRate = Math.abs(this.bankTurn || 0);
+    this.gForce = this.onGround ? 1 : clamp(1 + turnRate * speedNow / 9.8, 0.2, 9);
+
+    this.updateTransform();
+    this.updateFX(dt, boosting, camera);
+  }
+
+  /** Gear and flap scheduling: trailing-edge flaps for landing, retract in the climb. */
+  updateConfig(dt, world) {
+    const s = this.state;
+    const agl = this.agl;
+    if (this.onGround) {
+      this.gearTarget = 1;
+      this.flaps = 1;
+    } else {
+      if (agl > 90 && s.speed > 95) this.gearTarget = 0;
+      if (agl < 420 && s.speed < 175) this.gearTarget = 1;
+      // flaps: full when slow and low, clean when fast or high
+      const wantFlaps = agl < 380 || s.speed < 110 ? 1 : 0;
+      this.flaps = lerp(this.flaps, wantFlaps, 1 - Math.exp(-dt * 1.2));
+      // going around: clean up and climb
+      if (s.throttle > 0.9 && this.velocity.y > 6) {
+        this.gearTarget = 0;
+        this.flaps = lerp(this.flaps, 0, 1 - Math.exp(-dt * 1.5));
+      }
+    }
+    this.gear = lerp(this.gear, this.gearTarget, 1 - Math.exp(-dt * 3.2));
+    this.gearDown = this.gear > 0.6;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  On the ground: engine thrust, rolling friction, brakes, rotation   */
+  /* ------------------------------------------------------------------ */
+  groundStep(dt, world, input, surf, onRunway) {
+    const s = this.state;
+
+    // nose-wheel steering (works at taxi speed)
+    const steer = (input.yaw || 0) * 0.55 + (input.roll || 0) * 0.32;
+    const steerAuthority = clamp(1 - s.speed / 85, 0.12, 1);
+    s.yaw += steer * 0.9 * steerAuthority * dt * (s.speed > 0.5 || s.throttle > 0.05 ? 1 : 0.25);
+
+    // roll: sticks level you out on the ground
+    s.roll = lerp(s.roll, (input.roll || 0) * 0.03, 1 - Math.exp(-dt * 6));
+
+    // --- longitudinal: thrust vs drag, rolling resistance and brakes ---
+    // take-off thrust: ~0.35 g at full dry power, so a 3.6 km runway is plenty
+    const thrust = s.throttle * 6.0;
+    const aeroDrag = 0.00040 * s.speed * s.speed;
+    const rollingMu = onRunway ? 0.03 : 0.10;      // grass/soil is much draggier
+    const rolling = rollingMu * 9.81;
+    const braking = this.brake ? (onRunway ? 8.2 : 5.0) : 0;
+    const accel = thrust - aeroDrag - rolling - braking * (s.speed > 0.2 ? 1 : 0);
+    s.speed = Math.max(0, s.speed + accel * dt);
+    // brakes hold the jet absolutely still once it has slowed to walking pace
+    if (this.brake && s.speed < 1.4) s.speed = 0;
+
+    // pitch: elevator authority grows with airspeed; the jet rests nose-up ~1.5°
+    const elevatorAuthority = clamp(s.speed / 55, 0, 1);
+    if (input.pitch > 0) {
+      s.pitch += input.pitch * 0.42 * elevatorAuthority * dt * 2.2;
+    } else if (input.pitch < 0) {
+      s.pitch += input.pitch * 0.3 * elevatorAuthority * dt;
+    } else {
+      s.pitch = lerp(s.pitch, 0.026, 1 - Math.exp(-dt * 2.2));
+    }
+    // nose wheel cannot be lifted before flying speed
+    s.pitch = clamp(s.pitch, 0, 0.19);
+    this.flightElev = lerp(this.flightElev || 0, 0, 1 - Math.exp(-dt * 4));
+
+    // --- move along the runway ---
+    this.velocity.set(Math.sin(s.yaw) * s.speed, 0, -Math.cos(s.yaw) * s.speed);
+    s.pos.x += this.velocity.x * dt;
+    s.pos.z += this.velocity.z * dt;
+    s.pos.y = surf + this.gearHeight;
+    this.groundH = surf;
+    this.altitude = s.pos.y;
+    this.agl = 0;
+    this.onGround = true;
+    this.airTime = 0;
+    this.justLifted = false;
+    if (this.landed) this.landingRoll += s.speed * dt;
+    this.wheelSpin += s.speed * dt / 0.5;
+
+    // --- lift-off: rotate to ~8° and reach flying speed ---
+    const rotateSpeed = 64 + (1 - this.flaps) * 12;
+    if (s.speed > rotateSpeed && s.pitch > 0.10) {
+      this.liftOff(surf);
+    } else if (s.speed > 112 && s.pitch > 0.05) {
+      // well past Vr with back pressure: the wing takes over
+      this.liftOff(surf);
+    }
+
+    this.bankTurn = 0;
+    this.touchdownVs = 0;
+  }
+
+  liftOff(surf) {
+    const s = this.state;
+    this.onGround = false;
+    this.landingRoll = 0;
+    s.pos.y = surf + this.gearHeight + 0.05;
+    this.flightElev = Math.max(this.flightElev, this.pitch * 0.7);
+    this.velocity.y = Math.max(this.velocity.y, 3);
+    this.airTime = 0;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Airborne: arcade flight model, lift and touchdown                  */
+  /* ------------------------------------------------------------------ */
+  airStep(dt, world, input, surf, onRunway, boosting) {
+    const s = this.state;
+
     // ---- target speed for the current throttle ----
     const baseSpeed = 62 + s.throttle * 200;
-    const targetSpeed = boosting ? baseSpeed + 105 : baseSpeed;
+    // speedbrake (Space) bleeds energy for the descent
+    const brakeFactor = input.brake ? 0.62 : 1;
+    const targetSpeed = (boosting ? baseSpeed + 105 : baseSpeed) * brakeFactor;
     const accel = boosting ? 0.85 : 0.5;
     s.speed = lerp(s.speed, targetSpeed, 1 - Math.exp(-dt * accel));
 
@@ -275,31 +472,23 @@ export class Plane {
     const pitchRate = 0.95;
     const yawRate = 0.55;
 
-    let rollInput = c.roll;
-    // gentle auto-roll-level when assist is on and no roll input
-    if (this.assist && Math.abs(rollInput) < 0.01) {
-      rollInput = -s.roll * 0.9;
-    }
+    let rollInput = input.roll;
+    if (this.assist && Math.abs(rollInput) < 0.01) rollInput = -s.roll * 0.9;
     s.roll += rollInput * rollRate * dt;
     s.roll = clamp(s.roll, -1.28, 1.28);
 
-    // pitch: with assist, ease toward level when no input and wings level
-    let pitchInput = c.pitch;
-    if (this.assist && Math.abs(pitchInput) < 0.01) {
-      pitchInput = -s.pitch * 0.8;
-    }
-    // pitch authority reduced at extreme bank (coordinated feel)
+    let pitchInput = input.pitch;
+    if (this.assist && Math.abs(pitchInput) < 0.01) pitchInput = -s.pitch * 0.8;
     s.pitch += pitchInput * pitchRate * dt;
     s.pitch = clamp(s.pitch, -1.02, 1.02);
 
-    // gravity cue: nose drop when slow and pitched up hard (stall-ish feel)
     const speedFactor = clamp(s.speed / 150, 0.35, 1.25);
     s.pitch -= (1 - speedFactor) * 0.55 * dt * Math.max(0, Math.sin(s.pitch));
 
-    // ---- turn rate from bank (coordinated turn) ----
     const bankTurn = Math.sin(s.roll) * (1.55 / Math.max(0.55, speedFactor));
-    s.yaw += (bankTurn + c.yaw * yawRate) * dt;
+    s.yaw += (bankTurn + input.yaw * yawRate) * dt;
     s.yaw = wrap360(s.yaw / D2R) * D2R;
+    this.bankTurn = bankTurn + input.yaw * yawRate;
 
     // ---- flight path: the nose can point far more steeply than the jet climbs ----
     const elevTarget = clamp(s.pitch, -0.55, 0.55);
@@ -310,47 +499,89 @@ export class Plane {
       se * s.speed,
       -Math.cos(s.yaw) * ce * s.speed
     );
-    // energy loss / sink when banked hard
     const sink = (1 - Math.cos(s.roll)) * 20;
     this.velocity.y = Math.max(this.velocity.y - sink * 0.6, -s.speed * 0.9);
-    s.pos.addScaledVector(this.velocity, dt);
 
-    // ---- terrain interaction ----
-    const gh = world.heightAt(s.pos.x, s.pos.z);
-    this.groundH = gh;
-    this.altitude = s.pos.y;
-    this.agl = s.pos.y - Math.max(gh, 0);
-
-    const groundLimit = Math.max(gh, 0) + 2.4;
-    if (s.pos.y < groundLimit) {
-      s.pos.y = groundLimit;
-      // soft bounce off terrain instead of instant death at shallow contact
-      if (this.velocity.y < -24 || gh > 110) {
-        this.crashed = true;
-      } else {
-        s.pitch = Math.max(s.pitch, 0.02);
-        s.speed *= 0.985;
-      }
+    // ---- gravity when the wing cannot carry the jet (slow + flaps) ----
+    const stallSpeed = 52 * (1 - this.flaps * 0.22);
+    if (s.speed < stallSpeed) {
+      const deficit = 1 - s.speed / stallSpeed;
+      this.velocity.y -= 9.81 * deficit * 2.2 * dt * 8;
     }
 
-    // region soft boundary
-    const lim = world.R * 0.47;
-    const inX = Math.abs(s.pos.x), inZ = Math.abs(s.pos.z);
-    if (inX > lim) { s.pos.x = Math.sign(s.pos.x) * lim; s.yaw = lerpAngle(s.yaw, Math.atan2(-s.pos.x, -s.pos.z), 0.08); }
-    if (inZ > lim) { s.pos.z = Math.sign(s.pos.z) * lim; s.yaw = lerpAngle(s.yaw, Math.atan2(-s.pos.x, -s.pos.z), 0.08); }
+    s.pos.addScaledVector(this.velocity, dt);
 
-    // ---- g-force for HUD/vfx ----
-    const speedNow = this.velocity.length();
-    const turnRate = Math.abs(bankTurn + c.yaw * yawRate);
-    this.gForce = clamp(1 + turnRate * speedNow / 9.8, 0.2, 9);
+    this.groundH = surf;
+    this.altitude = s.pos.y;
+    this.agl = s.pos.y - surf;
 
-    this.updateTransform();
-    this.updateFX(dt, boosting, camera);
+    // ---- contact ----
+    this.airTime += dt;
+    const clearance = this.gearHeight;
+    if (s.pos.y < surf + clearance) {
+      const verticalSpeed = this.velocity.y;
+      s.pos.y = surf + clearance;
+      // just after rotation the wheels graze the ground: let it fly away
+      if (this.airTime < 0.7 || verticalSpeed > 0.5) {
+        this.velocity.y = Math.max(this.velocity.y, 1.5);
+        this.flightElev = Math.max(this.flightElev, 0.06);
+        return;
+      }
+      if (this.gear < 0.25) {
+        this.crashed = true;
+        this.crashReason = 'gear';
+        return;
+      }
+      const levelish = Math.abs(s.roll) < 0.42 && s.pitch > -0.19 && s.pitch < 0.35;
+      const onPavement = onRunway || (world.airport && world.airport.onApron(s.pos.x, s.pos.z));
+      const hardLimit = onPavement ? 9.5 : 5.0;   // m/s sink rate that breaks the jet
+      if (verticalSpeed < -hardLimit || !levelish) {
+        this.crashed = true;
+        this.crashReason = !levelish ? 'attitude' : 'sink';
+        return;
+      }
+      // ---- touchdown ----
+      this.onGround = true;
+      this.touchdownVs = verticalSpeed;
+      this.landed = true;
+      this.landingRoll = 0;
+      s.pitch = clamp(s.pitch, 0, 0.08);
+      s.roll *= 0.3;
+      // contact friction: arrival speed stays, much of the vertical motion goes
+      s.speed = Math.max(s.speed * 0.985, 42);
+      this.flightElev = 0;
+      this.velocity.y = 0;
+      this.bankTurn = 0;
+      this.wheelSpin = 0;
+    }
   }
 
   updateFX(dt, boosting, camera) {
     const s = this.state;
     const thr = s.throttle;
+
+    // ---- gear retract / extend ----
+    if (this.gearParts) {
+      const stow = 1 - this.gear;
+      for (const gp of this.gearParts) {
+        // fold forward/aft and tuck up into the fuselage
+        gp.leg.rotation.x = stow * (gp.baseY < -1 ? -1.35 : 1.45);
+        gp.leg.position.y = gp.baseY + stow * 1.9;
+        gp.leg.position.z = (gp.baseY < -1 ? -3.0 : 5.6) + stow * (gp.baseY < -1 ? 0.5 : -0.9);
+        gp.leg.visible = this.gear > 0.06;
+        if (this.onGround) {
+          gp.wheel.rotation.x = -this.wheelSpin;
+          gp.hub.rotation.x = -this.wheelSpin;
+        }
+      }
+    }
+
+    // ---- flaps (trailing edge surfaces deflect with flap setting) ----
+    if (this.flapL) {
+      const a = this.flaps * 0.5;
+      this.flapL.rotation.z = a;
+      this.flapR.rotation.z = -a;
+    }
     for (const f of this.thrustFlames) {
       const len = 0.3 + thr * 1.1 + (boosting ? 1.35 : 0) + Math.sin(performance.now() * 0.03) * 0.07;
       f.flame.scale.set(0.9 + thr * 0.22, 0.9 + thr * 0.22, len);

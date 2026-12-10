@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { createNoise2D } from 'simplex-noise';
+import { Airport } from './airport.js';
 
 const D2R = Math.PI / 180;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -460,11 +461,21 @@ export class World {
       return (a * (1 - fz) + b * fz) / 255;
     };
 
-    // Local-space modifiers (mountains, mesas, city flats)
+    // Local-space modifiers (mountains, mesas, city flats, airfield plateau)
     const mods = (loc.modifiers || []).map((m) => {
       const p = proj.toLocal(m.lat, m.lon);
       return { ...m, px: p.x, pz: p.z };
     });
+    // The runway needs a graded, flat airfield pad carved out of the terrain.
+    if (loc.airport) {
+      const ap = proj.toLocal(loc.airport.lat, loc.airport.lon);
+      mods.unshift({
+        type: 'airfield',
+        px: ap.x, pz: ap.z,
+        radius: 3400 + loc.airport.length * 0.6,
+        level: loc.airport.elev,
+      });
+    }
 
     const seed = [...loc.id].reduce((a, c) => a * 31 + c.charCodeAt(0), 7) | 0;
     const n2 = createNoise2D(mulberry32(seed));
@@ -512,6 +523,12 @@ export class World {
           const d = Math.sqrt(dx * dx + dz * dz);
           if (d > m.radius) continue;
           const t = d / m.radius;
+          if (m.type === 'airfield') {
+            // flat pad inside 72% of the radius, smooth grading outward
+            const w = smoothstep(1.0, 0.72, t);
+            h = lerp(h, m.level, w);
+            continue;
+          }
           const onLand = smoothstep(0.35, 0.62, b);
           if (onLand <= 0.001) continue;
           if (m.type === 'bump') {
@@ -537,6 +554,11 @@ export class World {
     }
     this.heights = heights;
     this.G = G;
+    if (loc.airport) {
+      const ap = proj.toLocal(loc.airport.lat, loc.airport.lon);
+      const padRadius = 3400 + loc.airport.length * 0.6;
+      this.airfield = { x: ap.x, z: ap.z, padRadius, level: loc.airport.elev };
+    }
 
     onProgress(0.6, 'Building mesh…');
     await this.buildTerrain();
@@ -544,6 +566,7 @@ export class World {
     this.buildWater(blurCanvas);
     this.buildSky();
     this.buildClouds(seed);
+    this.airport = new Airport(this).build(loc);
     onProgress(0.9, 'Lighting the world…');
     this.sun = new THREE.DirectionalLight(0xffffff, 2.5);
     this.sun.position.set(0.4, 1, 0.3);
@@ -601,8 +624,16 @@ export class World {
     const cRock = new THREE.Color(0x6e6659);
     const cSnow = new THREE.Color(0xf2f6fb);
     const cSeabed = new THREE.Color(0x1d3a44);
+    const cAirfieldGrass = new THREE.Color(0x5f7a3c);
+    const cApron = new THREE.Color(0x8b8983);
     const tmp = new THREE.Color();
     const n2 = createNoise2D(mulberry32(1234567));
+    const af = this.airfield;
+    const airfieldWeight = (x, z) => {
+      if (!af) return 0;
+      const d = Math.hypot(x - af.x, z - af.z);
+      return smoothstep(af.padRadius, af.padRadius * 0.66, d);
+    };
 
     for (let i = 0; i < count; i++) {
       const h = heights[i];
@@ -613,6 +644,11 @@ export class World {
 
       if (h < 1.5) {
         tmp.copy(cSeabed);
+      } else if (airfieldWeight(x, z) > 0.35) {
+        // graded airfield: mown grass blending toward apron concrete
+        const w = airfieldWeight(x, z);
+        tmp.copy(cAirfieldGrass).lerp(cApron, smoothstep(0.55, 0.95, w));
+        tmp.multiplyScalar(0.92 + 0.16 * v);
       } else if (h < 12) {
         tmp.copy(cSand).lerp(cGrass, smoothstep(2, 12, h) * 0.6);
       } else {
@@ -815,6 +851,7 @@ export class World {
   update(dt, camera) {
     if (!this.skyUniforms) return;
     this.time += dt;
+    if (this.airport) this.airport.update(dt, this.time);
     this.skyUniforms.uTime.value = this.time;
     this.waterUniforms.uTime.value = this.time;
     this.waterUniforms.uCam.value.copy(camera.position);

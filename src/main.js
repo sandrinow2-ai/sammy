@@ -255,6 +255,11 @@ class Game {
           case 'c': this.camMode = (this.camMode + 1) % this.camModes.length; this.audio.blip(880, 0.05); break;
           case 't': this.cycleTime(); break;
           case 'r': this.respawn(); break;
+          case 'g':
+            this.plane.gearTarget = this.plane.gearTarget > 0.5 ? 0 : 1;
+            this.plane.gearAuto = false;
+            this.audio.blip(this.plane.gearTarget > 0.5 ? 520 : 380, 0.14);
+            break;
           case 'm': this.hud.toggleBigMap(); break;
           case 'v': this.audio.setEnabled(!this.audio.enabled); break;
           case 'l':
@@ -295,6 +300,8 @@ class Game {
     i.throttleUp = k.has('w');
     i.throttleDown = k.has('s');
     i.boost = k.has('shift');
+    // Space is the wheel brake on the ground and speed brake in the air
+    i.brake = k.has(' ') || k.has('b');
     return i;
   }
 
@@ -361,20 +368,20 @@ class Game {
 
   respawn() {
     const loc = this.loc;
-    const spawn = spawnState(loc);
-    const proj = this.world.proj;
-    const p = proj.toLocal(spawn.lat, spawn.lon);
-    this.plane.reset({ hdg: spawn.hdg, lat: spawn.lat, lon: spawn.lon });
-    const gh = this.world.heightAt(p.x, p.z);
-    this.plane.placeAt(p.x, Math.max(gh + 40, spawn.alt), p.z);
-    // aim at the headline landmark so the first thing you see is the postcard
-    const aim = loc.spawn.aim || { lat: loc.lat, lon: loc.lon };
-    const t = proj.toLocal(aim.lat, aim.lon);
-    this.plane.aimAt(t.x, t.z);
-    this.plane.state.pitch = 0.02;
+    // Start a take-off roll from the threshold of the real runway.
+    const ap = this.world.airport;
+    const th = ap.thresholdPosition(true);
+    this.plane.reset({ hdg: th.hdg });
+    this.plane.placeAt(th.x, th.y, th.z);
+    this.plane.state.yaw = th.hdg * D2R;
+    this.plane.state.speed = 0;
+    this.plane.state.throttle = 0;
+    this.plane.onGround = true;
+    this.plane.brake = true;
     this.plane.crashed = false;
     this.deathTimer = 0;
     this.damage = 0;
+    this.takeoffHint = performance.now() + 1400;
     this.camPos.copy(this.plane.state.pos);
     this.camPos.y += 12;
     window.setTimeout(() => { this.camPos.copy(this.plane.state.pos); }, 0);
@@ -448,6 +455,8 @@ class Game {
         .addScaledVector(right, -Math.sin(st.roll) * 3)
         .add(new THREE.Vector3(0, up, 0));
       lookAt.copy(st.pos).addScaledVector(fwd, 60).add(new THREE.Vector3(0, 3, 0));
+      // on the ground the jet sits lower, so drop the camera to keep it framed
+      if (plane.onGround) targetPos.y = Math.max(st.pos.y + 4.5, targetPos.y - 2.5);
     } else if (mode === 'cockpit') {
       const offset = new THREE.Vector3(0, 2.35, 3.4);
       const rot = new THREE.Euler(st.pitch, -st.yaw, -st.roll, 'YXZ');
@@ -485,7 +494,7 @@ class Game {
 
     // keep the camera out of the terrain
     if (this.world) {
-      const gh = this.world.heightAt(this.camPos.x, this.camPos.z);
+      const gh = this.world.airport ? this.world.airport.surfaceAt(this.camPos.x, this.camPos.z) : this.world.heightAt(this.camPos.x, this.camPos.z);
       const floor = Math.max(gh, 0) + 2.2;
       if (this.camPos.y < floor) this.camPos.y = floor;
     }
@@ -512,6 +521,40 @@ class Game {
     const targetFov = baseFov + clamp((speed - 170) / 12, -4, 16);
     cam.fov += (targetFov - cam.fov) * (snap ? 1 : Math.min(1, dt * 3));
     cam.updateProjectionMatrix();
+  }
+
+  /** Take-off / landing coaching messages. */
+  updateFlightNotices(dt) {
+    const p = this.plane;
+    const hud = this.hud;
+    let msg = '';
+    let tone = 'info';
+    if (p.crashed) {
+      msg = p.crashReason === 'attitude' ? 'CRASHED — WINGS WERE NOT LEVEL'
+        : p.crashReason === 'gear' ? 'CRASHED — LANDED WITH THE GEAR UP'
+        : 'CRASHED — DESCENT RATE TOO HIGH';
+      tone = 'bad';
+      const el0 = hud.el.landHint;
+      if (el0) { el0.textContent = msg; el0.className = 'landhint bad on'; }
+      return;
+    }
+    if (p.onGround) {
+      const spd = p.state.speed;
+      if (p.state.throttle < 0.02 && spd < 1) msg = 'HOLD W FOR THRUST — RUNWAY CLEAR';
+      else if (spd < 69) msg = `TAKE-OFF ROLL — ${Math.round(spd * 3.6)} km/h · PULL ↑ AT 250`;
+      else if (spd < 82) msg = 'ROTATE NOW — HOLD ↑ TO LIFT THE NOSE';
+      else msg = 'AIRBORNE · GEAR RETRACTS AUTOMATICALLY';
+    } else if (p.landed && p.landingRoll < 900) {
+      const rate = Math.abs(p.touchdownVs);
+      msg = rate < 2 ? 'PERFECT LANDING' : rate < 5 ? 'GREAT LANDING · SPACE TO BRAKE' : 'FIRM LANDING · BRAKE WITH SPACE';
+      tone = rate < 5 ? 'good' : 'info';
+    } else if (p.agl < 220 && p.state.speed < 200 && p.state.throttle < 0.5) {
+      msg = 'LANDING — ALIGN WITH RUNWAY, SPACE FOR BRAKES AFTER TOUCHDOWN';
+    }
+    const el = hud.el.landHint;
+    if (!el) return;
+    if (el.textContent !== msg) el.textContent = msg;
+    el.className = 'landhint ' + tone + (msg ? ' on' : '');
   }
 
   /* ---------------------------- loop ----------------------------- */
@@ -545,6 +588,7 @@ class Game {
         if (this.deathTimer > 1.9) this.respawn();
       }
       this.updateCamera(dt);
+      this.updateFlightNotices(dt);
       this.hud.update(dt, {
         plane,
         world: this.world,

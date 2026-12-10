@@ -14,6 +14,8 @@ export const LOCATIONS = [
     region: 175000,              // metres across the playable area
     tz: 'America/Los_Angeles',
     spawn: { lat: 37.800, lon: -122.540, alt: 950, hdg: 118, aim: { lat: 37.8257, lon: -122.4786 } }, // ocean side of the Golden Gate
+    // San Francisco International — runway 28L, the classic bay approach
+    airport: { name: 'San Francisco Intl', icao: 'KSFO', lat: 37.6188, lon: -122.3830, hdg: 284, length: 3618, width: 61, elev: 4 },
     modifiers: [
       { type: 'flatten', lat: 37.795, lon: -122.39, radius: 7000, level: 8 },   // downtown SF
     ],
@@ -40,6 +42,8 @@ export const LOCATIONS = [
     region: 175000,
     tz: 'America/New_York',
     spawn: { lat: 40.640, lon: -74.060, alt: 850, hdg: 18, aim: { lat: 40.7130, lon: -74.0134 } }, // harbour, aimed at One WTC
+    // John F. Kennedy International — runway 04L
+    airport: { name: 'John F. Kennedy Intl', icao: 'KJFK', lat: 40.6397, lon: -73.7781, hdg: 44, length: 3682, width: 61, elev: 4 },
     modifiers: [
       { type: 'flatten', lat: 40.750, lon: -73.990, radius: 9000, level: 6 },    // Manhattan
       { type: 'flatten', lat: 40.705, lon: -74.020, radius: 6000, level: 5 },    // financial district
@@ -71,6 +75,8 @@ export const LOCATIONS = [
     region: 150000,
     tz: 'Australia/Sydney',
     spawn: { lat: -33.905, lon: 151.260, alt: 800, hdg: 335, aim: { lat: -33.8568, lon: 151.2153 } }, // Pacific heads toward the Opera House
+    // Sydney Kingsford Smith — runway 34L, departing north toward the harbour
+    airport: { name: 'Sydney Kingsford Smith', icao: 'YSSY', lat: -33.9550, lon: 151.1772, hdg: 340, length: 3962, width: 45, elev: 6 },
     modifiers: [
       { type: 'flatten', lat: -33.8555, lon: 151.2100, radius: 3500, level: 12 }, // CBD (elevated ridge)
       { type: 'flatten', lat: -33.8568, lon: 151.2153, radius: 700, level: 6 },   // Bennelong Point
@@ -96,6 +102,8 @@ export const LOCATIONS = [
     region: 150000,
     tz: 'America/Sao_Paulo',
     spawn: { lat: -23.000, lon: -43.230, alt: 900, hdg: 40, aim: { lat: -22.9519, lon: -43.2105 } },
+    // Santos Dumont — runway 20L, right beside Sugarloaf and the bay
+    airport: { name: 'Santos Dumont', icao: 'SBRJ', lat: -22.9105, lon: -43.1631, hdg: 200, length: 1750, width: 45, elev: 4 },
     modifiers: [
       { type: 'bump', lat: -22.9493, lon: -43.2113, radius: 1500, h: 396 },   // Sugarloaf (real 396 m)
       { type: 'bump', lat: -22.9519, lon: -43.2105, radius: 3200, h: 710 },   // Corcovado (real 710 m)
@@ -119,6 +127,8 @@ export const LOCATIONS = [
     region: 150000,
     tz: 'Africa/Johannesburg',
     spawn: { lat: -33.980, lon: 18.400, alt: 900, hdg: 55, aim: { lat: -33.9620, lon: 18.4260 } },
+    // Cape Town International — runway 19, departing south toward the Peninsula
+    airport: { name: 'Cape Town Intl', icao: 'FACT', lat: -33.9715, lon: 18.6021, hdg: 190, length: 3200, width: 61, elev: 46 },
     modifiers: [
       { type: 'plateau', lat: -33.9620, lon: 18.4260, radius: 3600, h: 1050, edge: 900 }, // Table Mountain
       { type: 'bump', lat: -34.0380, lon: 18.4480, radius: 2400, h: 330 },               // Simonsberg
